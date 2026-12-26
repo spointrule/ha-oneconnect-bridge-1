@@ -7,7 +7,7 @@ from ..models import ServiceRef
 
 class SwitchServiceAdapter:
     service_id = "switch"
-    aliases = ("switch1", "switch2", "switch3")
+    aliases = ("switch1", "switch2", "switch3", "switch4")
     _domains = {"climate", "light", "switch", "fan"}
 
     def validate_service(self, service: ServiceRef) -> None:
@@ -48,7 +48,13 @@ class SwitchServiceAdapter:
             is_on = state.state == "on"
         else:
             return {}
-        return {"on": is_on if _on_type(service) == "bool" else int(is_on)}
+        result: dict[str, object] = {
+            "on": is_on if _on_type(service) == "bool" else int(is_on)
+        }
+        name = await _switch_name(hass, entity_ids[0], state)
+        if name:
+            result["name"] = name
+        return result
 
     async def apply_command(
         self,
@@ -59,6 +65,9 @@ class SwitchServiceAdapter:
     ) -> None:
         self.validate_service(service)
         self.validate_entities(entity_ids)
+        name = payload.get("name")
+        if isinstance(name, str) and name:
+            await _apply_switch_name(hass, entity_ids[0], name)
         enabled = _parse_on_value(service, payload.get("on"))
         if enabled is None:
             return
@@ -101,3 +110,36 @@ def _on_type(service: ServiceRef) -> str:
 
 def _on_mode(service: ServiceRef) -> str:
     return service.contract_value("on_mode", "auto")
+
+
+async def _switch_name(hass, entity_id: str, state) -> str | None:
+    """Return a Huawei-safe switch name, preferring the registry name."""
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    entry = registry.async_get(entity_id)
+    name = entry.name if entry is not None else None
+    if not isinstance(name, str) or not name.strip():
+        name = state.attributes.get("friendly_name")
+    if not isinstance(name, str):
+        return None
+    name = name.strip()
+    if not name:
+        return None
+    return name[:16]
+
+
+async def _apply_switch_name(hass, entity_id: str, name: str) -> None:
+    """Persist a name pushed from Huawei cloud to the HA entity registry."""
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    entry = registry.async_get(entity_id)
+    if entry is None:
+        return
+    new_name = name.strip()[:16]
+    if not new_name:
+        return
+    if entry.name == new_name:
+        return
+    registry.async_update_entity(entity_id, name=new_name)
